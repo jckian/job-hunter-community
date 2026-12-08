@@ -12,7 +12,11 @@
   const STATUS_KEYS = I.STATUS_KEYS;
   const statusLabel = I.statusLabel;
   const KEY = 'job-hunter-community:v1:';
-  const PREF_FIELDS = ['displayName','roles','locations','workMode','companies','seniority','salaryMin','currency','keywords','exclude','authorization','notes','scanSchedule','scanCatalog','scanSources'];
+  const PREF_FIELDS = ['displayName','roles','locations','workMode','companies','seniority','salaryMin','currency','keywords','exclude','authorization','notes','scanSchedule','scanCatalog','scanSources','scoreMin'];
+  // Every visitor sets their own weights. 0 drops a criterion out of the score entirely.
+  const WEIGHT_KEYS = ['roles','locations','keywords','workMode','companies','seniority'];
+  const WEIGHT_LABELS = {roles:'cr_title',locations:'cr_location',keywords:'cr_skills',workMode:'cr_mode',companies:'cr_company',seniority:'cr_seniority'};
+  const WEIGHT_MAX = 5, WEIGHT_DEFAULT = 1;
   const JOB_FIELDS = ['id','company','title','url','location','workMode','status','appliedDate','followupDate','salary','description','notes','createdAt','updatedAt','source','sourceId','fetchedAt','postedAt','salaryMinimum','salaryMaximum','salaryCurrency'];
   const modes = ['any','remote','hybrid','onsite'];
   const text = (v,max=30000) => typeof v === 'string' ? v.slice(0,max) : '';
@@ -31,8 +35,32 @@
     if (!value) return '';
     try { const u = new URL(value); return ['http:','https:'].includes(u.protocol) && !u.username && !u.password ? u.href : ''; } catch { return ''; }
   }
+  const emptyWeights = () => Object.fromEntries(WEIGHT_KEYS.map(k=>[k,WEIGHT_DEFAULT]));
+  const weightLabel = key => tx(WEIGHT_LABELS[key]);
+  function validateWeights(w) {
+    if (w===undefined || w===null) return emptyWeights();
+    if (typeof w!=='object' || Array.isArray(w)) throw new Error(tx('cx_weights'));
+    const out = emptyWeights();
+    for (const key of WEIGHT_KEYS) {
+      const given = w[key];
+      if (given===undefined || given===null || given==='') continue;
+      const value = String(typeof given==='number' ? given : String(given).trim());
+      if (!/^\d+$/.test(value) || Number(value)>WEIGHT_MAX) throw new Error(tx('cx_weight', weightLabel(key), WEIGHT_MAX));
+      out[key] = Number(value);
+    }
+    return out;
+  }
+  // A criterion with no weight is not scored at all, so it cannot drag the percentage down.
+  function scoreCriteria(criteria) {
+    let total=0, got=0;
+    for (const c of criteria) { if (!c.weight) continue; total+=c.weight; if (c.ok) got+=c.weight; }
+    return total ? Math.round(got/total*100) : null;
+  }
+  const scoreFloor = p => { const n=Number(p?.scoreMin||0); return Number.isFinite(n) && n>0 ? Math.min(100,Math.round(n)) : 0; };
+  // No weighted criterion means no score; a threshold never hides a job it cannot judge.
+  const recommended = (score, p) => score===null || score===undefined || score>=scoreFloor(p);
   function emptyPreferences() {
-    return Object.fromEntries(PREF_FIELDS.map(k=>[k,k==='workMode'?'any':k==='scanSchedule'?'auto':k==='scanCatalog'?'default':'']));
+    return {...Object.fromEntries(PREF_FIELDS.map(k=>[k,k==='workMode'?'any':k==='scanSchedule'?'auto':k==='scanCatalog'?'default':''])),weights:emptyWeights()};
   }
   function validatePreferences(p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error(tx('cx_pref_shape'));
@@ -44,6 +72,8 @@
     if (!modes.includes(out.workMode)) throw new Error(tx('cx_mode'));
     if (!['auto','manual'].includes(out.scanSchedule) || !['default','custom'].includes(out.scanCatalog)) throw new Error(tx('cx_scan_setting'));
     if (out.salaryMin && (!/^\d+$/.test(out.salaryMin) || Number(out.salaryMin)>1e9)) throw new Error(tx('cx_salary'));
+    if (out.scoreMin && (!/^\d+$/.test(out.scoreMin) || Number(out.scoreMin)>100)) throw new Error(tx('cx_score_min'));
+    out.weights = validateWeights(p.weights);
     return out;
   }
   function emptyState() { return {schemaVersion:VERSION,preferences:emptyPreferences(),preferencesUpdatedAt:'',jobs:[],lastBackupAt:''}; }
@@ -79,13 +109,16 @@
   function match(job,p) {
     const hay=lower([job.title,job.company,job.location,job.description].join(' '));
     const excluded=tokens(p.exclude).filter(t=>hay.includes(lower(t)));
+    const weights=validateWeights(p.weights);
     const criteria=[];
-    for (const [label, terms, value] of [[tx('cr_title'),tokens(p.roles),job.title],[tx('cr_location'),tokens(p.locations),job.location],[tx('cr_skills'),tokens(p.keywords),hay]]) {
-      if (terms.length) criteria.push({label,matched:terms.filter(t=>lower(value).includes(lower(t))),terms});
+    const add=(key,terms,matched)=>{ if (terms.length) criteria.push({key,label:weightLabel(key),weight:weights[key],matched,terms,ok:matched.length>0}); };
+    for (const [key, terms, value] of [['roles',tokens(p.roles),job.title],['locations',tokens(p.locations),job.location],['keywords',tokens(p.keywords),hay],['companies',tokens(p.companies),hay]]) {
+      add(key,terms,terms.filter(t=>lower(value).includes(lower(t))));
     }
-    if (p.workMode!=='any') criteria.push({label:tx('cr_mode'),matched:job.workMode===p.workMode?[p.workMode]:[],terms:[p.workMode]});
-    const matched=criteria.filter(c=>c.matched.length>0).length;
-    return {score:excluded.length?0:criteria.length?Math.round(matched/criteria.length*100):null,excluded,criteria};
+    const seniority=/^(any)$/i.test(String(p.seniority||'').trim())?[]:tokens(p.seniority);
+    add('seniority',seniority,seniority.filter(t=>lower(job.title).includes(lower(t))));
+    if (p.workMode!=='any') add('workMode',[p.workMode],job.workMode===p.workMode?[p.workMode]:[]);
+    return {score:excluded.length?0:scoreCriteria(criteria),excluded,criteria};
   }
   function csv(jobs) {
     const cell = v => { let s=String(v??''); if (/^[\s]*[=+@-]/.test(s) || /^[\t\r\n]/.test(s)) s="'"+s; return '"'+s.replace(/"/g,'""')+'"'; };
@@ -93,8 +126,9 @@
     return '\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n');
   }
   function markdown(p) {
-    const labels=tx('md_labels');
-    return '# '+tx('md_title')+'\n\n'+PREF_FIELDS.map((k,i)=>`## ${labels[i]}\n\n${p[k] || tx('md_unset')}\n`).join('\n');
+    const labels=tx('md_labels'), weights=validateWeights(p.weights);
+    const body=PREF_FIELDS.map((k,i)=>`## ${labels[i]}\n\n${p[k] || tx('md_unset')}\n`).join('\n');
+    return '# '+tx('md_title')+'\n\n'+body+'\n## '+tx('md_weights')+'\n\n'+WEIGHT_KEYS.map(k=>`- ${weightLabel(k)}: ${weights[k]}`).join('\n')+'\n';
   }
   async function writePreferences(handle, preferences) {
     if (await handle.queryPermission({mode:'readwrite'})!=='granted') return {written:false,reason:'permission'};
@@ -117,5 +151,5 @@
     const rate=n=>applied.length?Math.round(100*n/applied.length):0;
     return {applied:applied.length,responded,interview,interview2:applied.filter(j=>reached(j,['interview2','offer'])).length,offer,response_rate:rate(responded),interview_rate:rate(interview),offer_rate:rate(offer)};
   }
-  return {VERSION,STATUS_KEYS,statusLabel,KEY,PREF_FIELDS,JOB_FIELDS,tokens,today,now,safeUrl,emptyPreferences,emptyState,validatePreferences,validateJob,validateState,preferenceDocument,readPreferenceDocument,match,csv,markdown,writePreferences,transition,statistics};
+  return {VERSION,STATUS_KEYS,statusLabel,KEY,PREF_FIELDS,JOB_FIELDS,WEIGHT_KEYS,WEIGHT_MAX,WEIGHT_DEFAULT,emptyWeights,validateWeights,weightLabel,scoreCriteria,scoreFloor,recommended,tokens,today,now,safeUrl,emptyPreferences,emptyState,validatePreferences,validateJob,validateState,preferenceDocument,readPreferenceDocument,match,csv,markdown,writePreferences,transition,statistics};
 });

@@ -62,14 +62,18 @@
     if(!locationOk)reasons.push(tx('rsn_location'));
     if(!modeOk)reasons.push(tx('rsn_mode'));
     if(!salaryOk)reasons.push(tx('rsn_salary'));
-    const tests=[];
-    if(roles.length)tests.push(titleOk);
-    if(keywords.length)tests.push(keywordOk);
-    if(locations.length)tests.push(locationOk);
-    if(p.workMode!=='any')tests.push(modeOk);
-    if(C.tokens(p.companies).length)tests.push(C.tokens(p.companies).some(t=>contains(hay,t)));
-    if(p.seniority&&!/^(不限|any)$/i.test(p.seniority))tests.push(C.tokens(p.seniority).some(t=>contains(j.title,t)));
-    return {eligible:(roles.length+keywords.length)>0&&!reasons.length,score:excluded.length?0:tests.length?Math.round(tests.filter(Boolean).length/tests.length*100):null,reasons,excluded};
+    // The weights a visitor sets decide the score; eligibility above is a filter and is never weighted.
+    const weights=C.validateWeights(p.weights),criteria=[];
+    const add=(key,terms,ok,matched)=>{if(terms.length)criteria.push({key,label:C.weightLabel(key),weight:weights[key],ok,matched:ok?(matched.length?matched:terms):[],terms});};
+    add('roles',roles,titleOk,roles.filter(t=>contains(j.title,t)));
+    add('keywords',keywords,keywordOk,keywords.filter(t=>contains(hay,t)));
+    add('locations',locations,locationOk,locations.filter(t=>locationMatches(j.location,t)));
+    if(p.workMode!=='any')add('workMode',[p.workMode],modeOk,modeOk?[p.workMode]:[]);
+    const companies=C.tokens(p.companies),matchedCompanies=companies.filter(t=>contains(hay,t));
+    add('companies',companies,matchedCompanies.length>0,matchedCompanies);
+    const seniority=/^(不限|any)$/i.test(String(p.seniority||'').trim())?[]:C.tokens(p.seniority),matchedSeniority=seniority.filter(t=>contains(j.title,t));
+    add('seniority',seniority,matchedSeniority.length>0,matchedSeniority);
+    return {eligible:(roles.length+keywords.length)>0&&!reasons.length,score:excluded.length?0:C.scoreCriteria(criteria),reasons,excluded,criteria};
   }
   // A stored scan report keeps the source key, so its name can be re-read in either language.
   function labelFor(key){const found=DEFAULTS.map(source).find(s=>s.key===key);return found?found.label:'';}
@@ -97,7 +101,7 @@
   function merge(existing,incoming,p,at=C.now()){
     const result=existing.map(j=>({...j})),urls=new Map(result.map((j,i)=>[canonical(j.url)||'id:'+j.id,i]));
     let added=0,refreshed=0,overflow=0;
-    const accepted=incoming.filter(j=>assess(j,p).eligible).sort((a,b)=>assess(b,p).score-assess(a,p).score);
+    const accepted=incoming.filter(j=>assess(j,p).eligible).sort((a,b)=>(assess(b,p).score??-1)-(assess(a,p).score??-1));
     for(const j of accepted){
       const key=canonical(j.url),index=urls.get(key);
       if(index!==undefined){const old=result[index];if(old.source){result[index]={...old,fetchedAt:at};refreshed++;}continue;}
