@@ -17,6 +17,15 @@
     "notes": "",
     "scanSchedule": "auto",
     "scanCatalog": "default",
-    "scanSources": ""
+    "scanSources": "",
+    "scoreMin": "",
+    "weights": {
+      "roles": 1,
+      "locations": 1,
+      "keywords": 1,
+      "workMode": 1,
+      "companies": 1,
+      "seniority": 1
+    }
   }
 }

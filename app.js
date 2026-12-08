@@ -42,8 +42,15 @@ function switchTab(id) {
 }
 document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>switchTab(el.dataset.tab));
 window.addEventListener('hashchange',()=>switchTab(location.hash.slice(1)));
+// The form reads and writes weights as w_<key>; the stored shape stays an object.
+function formPreferences(form) {
+  const flat=Object.fromEntries(new FormData(form));
+  return C.validatePreferences({...flat,weights:Object.fromEntries(C.WEIGHT_KEYS.map(key=>[key,flat['w_'+key]]))});
+}
 function populatePreferences() {
   for (const key of C.PREF_FIELDS) $('preferenceForm').elements.namedItem(key).value=state.preferences[key];
+  const weights=C.validateWeights(state.preferences.weights);
+  for (const key of C.WEIGHT_KEYS) $('preferenceForm').elements.namedItem('w_'+key).value=weights[key];
   $('preferenceSaved').textContent=state.preferencesUpdatedAt?tx('pf_saved_at',displayTime(state.preferencesUpdatedAt)):tx('pf_saved_never');
 }
 let ranked=true,logFilter='all';
@@ -67,16 +74,32 @@ function render() {
   $('backupStatus').textContent=state.lastBackupAt?tx('bk_status',displayTime(state.lastBackupAt)):tx('bk_status_never');
   renderJobs();renderLog();renderStats();renderHeat(applied.map(j=>({...j,applied_date:j.appliedDate})));
 }
+function assess(j) { return j.source?JobScanner.assess(j,state.preferences):C.match(j,state.preferences); }
+function scoreTip(m) {
+  if (m.excluded.length) return tx('row_excluded_tip',m.excluded.join(tx('list_sep')));
+  const lines=(m.criteria||[]).filter(c=>c.weight).map(c=>tx('row_criterion',c.label,c.ok?'✓':'✗',c.weight));
+  return [tx('row_score_tip'),...lines].join('\n');
+}
 function jobRow(j) {
-  const m=j.source?JobScanner.assess(j,state.preferences):C.match(j,state.preferences),url=C.safeUrl(j.url);
-  return `<div class="row jobrow"><div class="score" title="${esc(m.excluded.length?tx('row_excluded_tip',m.excluded.join(tx('list_sep'))):tx('row_score_tip'))}">${m.score??'–'}</div><div class="sub">${esc(j.company)}</div><div class="big">${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}</div><div class="tags">${esc(j.location||'—')}</div><div class="tags">${esc(C.statusLabel(j.status))}${j.source?`<small class="job-source">${esc(tx('row_source',j.source))}</small>`:''}</div><div class="rowbtns"><button class="act" data-edit="${esc(j.id)}">${esc(tx('row_edit'))}</button>${j.status==='discovered'?`<button class="act" data-move="${esc(j.id)}" data-status="saved">${esc(tx('row_to_apply'))}</button>`:''}${j.status==='saved'?`<button class="act" data-move="${esc(j.id)}" data-status="applied">${esc(tx('row_applied'))}</button><button class="x" data-move="${esc(j.id)}" data-status="discovered" title="${esc(tx('row_unsave_tip'))}">✕</button>`:''}</div></div>`;
+  const m=assess(j),url=C.safeUrl(j.url);
+  return `<div class="row jobrow"><div class="score" title="${esc(scoreTip(m))}">${m.score??'–'}</div><div class="sub">${esc(j.company)}</div><div class="big">${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}</div><div class="tags">${esc(j.location||'—')}</div><div class="tags">${esc(C.statusLabel(j.status))}${j.source?`<small class="job-source">${esc(tx('row_source',j.source))}</small>`:''}</div><div class="rowbtns"><button class="act" data-edit="${esc(j.id)}">${esc(tx('row_edit'))}</button>${j.status==='discovered'?`<button class="act" data-move="${esc(j.id)}" data-status="saved">${esc(tx('row_to_apply'))}</button>`:''}${j.status==='saved'?`<button class="act" data-move="${esc(j.id)}" data-status="applied">${esc(tx('row_applied'))}</button><button class="x" data-move="${esc(j.id)}" data-status="discovered" title="${esc(tx('row_unsave_tip'))}">✕</button>`:''}</div></div>`;
 }
 function renderJobs() {
-  const q=$('jobSearch').value.trim().toLocaleLowerCase();
-  const jobs=state.jobs.filter(j=>(!j.source||j.status!=='discovered'||JobScanner.assess(j,state.preferences).eligible)&&[j.company,j.title,j.location,j.notes].join(' ').toLocaleLowerCase().includes(q));
-  jobs.sort((a,b)=>ranked?((b.source?JobScanner.assess(b,state.preferences):C.match(b,state.preferences)).score??-1)-((a.source?JobScanner.assess(a,state.preferences):C.match(a,state.preferences)).score??-1):b.updatedAt.localeCompare(a.updatedAt));
+  const q=$('jobSearch').value.trim().toLocaleLowerCase(),floor=C.scoreFloor(state.preferences),scores=new Map();
+  const jobs=[];let below=0;
+  for (const j of state.jobs) {
+    if (![j.company,j.title,j.location,j.notes].join(' ').toLocaleLowerCase().includes(q)) continue;
+    const m=assess(j);scores.set(j.id,m.score??-1);
+    // A scan result has to earn its place: it must still match, and clear the score you set.
+    if (j.source && j.status==='discovered') {
+      if (!JobScanner.assess(j,state.preferences).eligible) continue;
+      if (!C.recommended(m.score,state.preferences)) { below++; continue; }
+    }
+    jobs.push(j);
+  }
+  jobs.sort((a,b)=>ranked?scores.get(b.id)-scores.get(a.id):b.updatedAt.localeCompare(a.updatedAt));
   $('rankJobs').textContent=tx(ranked?'find_rank_on':'find_rank_off');
-  $('findCount').textContent=tx('find_count',jobs.length);
+  $('findCount').textContent=tx('find_count',jobs.length)+(below?tx('find_below',below,floor):'');
   $('jobRows').innerHTML=jobs.map(jobRow).join('')||`<div class="empty"><b>${esc(tx('find_empty_t'))}</b><br>${esc(tx('find_empty_p'))}</div>`;
 }
 function renderLog() {
@@ -193,7 +216,7 @@ async function syncPreferenceFile() {
 }
 $('preferenceForm').onsubmit=async e=>{
   e.preventDefault();const submit=e.target.querySelector('[type=submit]');submit.disabled=true;
-  try{const p=C.validatePreferences(Object.fromEntries(new FormData(e.target)));if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify(tx('msg_pref_saved'));}}
+  try{const p=formPreferences(e.target);if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify(tx('msg_pref_saved'));}}
   catch(error){notify(error.message);}finally{submit.disabled=false;}
 };
 $('linkPreference').onclick=async()=>{
