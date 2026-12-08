@@ -19,6 +19,14 @@
   const WEIGHT_MAX = 5, WEIGHT_DEFAULT = 1;
   const JOB_FIELDS = ['id','company','title','url','location','workMode','status','appliedDate','followupDate','salary','description','notes','createdAt','updatedAt','source','sourceId','fetchedAt','postedAt','salaryMinimum','salaryMaximum','salaryCurrency'];
   const modes = ['any','remote','hybrid','onsite'];
+  // Expected salary is entered in one currency, so a figure can be compared with a posting.
+  const CURRENCY = 'USD';
+  // Company and title guessed from a pasted URL. A browser cannot read the posting itself
+  // (no CORS), so this only fills the form in; the person corrects whatever is wrong.
+  const AGGREGATORS = ['indeed.com','glassdoor.com','ziprecruiter.com','monster.com','dice.com','talent.com','jobleads.com','simplyhired.com','jora.com','104.com.tw','1111.com.tw','518.com.tw','yourator.co','cakeresume.com','seek.com.au','reed.co.uk'];
+  const BOARD_HOSTS = ['boards.greenhouse.io','job-boards.greenhouse.io','boards.eu.greenhouse.io','jobs.ashbyhq.com','jobs.lever.co','apply.workable.com','jobs.smartrecruiters.com','careers.smartrecruiters.com','jobs.jobvite.com','apply.indeed.com','jobs.gusto.com','jobs.breezy.hr'];
+  const HOST_NOISE = ['careers','career','jobs','job','boards','board','apply','www','recruiting','recruit','talent','hire','hiring','my','join','work'];
+  const NOT_A_TITLE = ['job','jobs','viewjob','apply','careers','career','search','index','details','detail','position','positions','openings','opening','listing','external','en us','en'];
   const text = (v,max=30000) => typeof v === 'string' ? v.slice(0,max) : '';
   const tokens = v => text(v).split(/[,，、\n;]/u).map(x=>x.trim()).filter(Boolean);
   const lower = s => String(s || '').normalize('NFKC').toLocaleLowerCase();
@@ -59,8 +67,42 @@
   const scoreFloor = p => { const n=Number(p?.scoreMin||0); return Number.isFinite(n) && n>0 ? Math.min(100,Math.round(n)) : 0; };
   // No weighted criterion means no score; a threshold never hides a job it cannot judge.
   const recommended = (score, p) => score===null || score===undefined || score>=scoreFloor(p);
+  const spaced = s => String(s||'').replace(/[-_+]+/g,' ').replace(/\s+/g,' ').trim();
+  const capitalised = s => spaced(s).split(' ').filter(Boolean).map(w=>w[0].toUpperCase()+w.slice(1)).join(' ');
+  // A posting slug normally ends in an id; what is left has to look like words.
+  function titleFromSlug(value) {
+    const t = spaced(value)
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,' ')
+      .replace(/(^|\s)(jr|req|r|id|gh)?\s?\d{3,}(\s|$)/gi,' ')
+      .replace(/\s+/g,' ').trim();
+    return /[a-z]{3}/i.test(t) && !NOT_A_TITLE.includes(t.toLowerCase()) ? capitalised(t) : '';
+  }
+  function fromUrl(value) {
+    const out = {company:'',title:''}, safe = safeUrl(value);
+    if (!safe) return out;
+    let u; try { u = new URL(safe); } catch { return out; }
+    const host = u.hostname.replace(/^www\./,'').toLowerCase();
+    const parts = u.pathname.split('/').filter(Boolean).map(x=>{ try { return decodeURIComponent(x); } catch { return x; } });
+    const last = parts[parts.length-1] || '';
+    if (host==='linkedin.com' || host.endsWith('.linkedin.com')) {
+      const slug = spaced(parts[parts.indexOf('view')+1] || last), cut = slug.toLowerCase().lastIndexOf(' at ');
+      if (cut>0) { out.title=titleFromSlug(slug.slice(0,cut)); out.company=titleFromSlug(slug.slice(cut+4)); }
+      return out;                                 // never name an aggregator as the employer
+    }
+    if (AGGREGATORS.some(d=>host===d||host.endsWith('.'+d))) return out;
+    const workday = /^([a-z0-9-]+)\.(wd\d+|myworkday)/.exec(host);
+    if (BOARD_HOSTS.includes(host)) { out.company=capitalised(parts[0]||''); out.title=titleFromSlug(last); }
+    else if (workday) { out.company=capitalised(workday[1]); out.title=titleFromSlug(last); }
+    else {
+      const labels=host.split('.');
+      out.company=capitalised(labels.filter(x=>!HOST_NOISE.includes(x))[0] || labels[0] || '');
+      out.title=titleFromSlug(last);
+    }
+    if (out.title && out.company && out.title.toLowerCase()===out.company.toLowerCase()) out.title='';
+    return out;
+  }
   function emptyPreferences() {
-    return {...Object.fromEntries(PREF_FIELDS.map(k=>[k,k==='workMode'?'any':k==='scanSchedule'?'auto':k==='scanCatalog'?'default':''])),weights:emptyWeights()};
+    return {...Object.fromEntries(PREF_FIELDS.map(k=>[k,k==='workMode'?'any':k==='scanSchedule'?'auto':k==='scanCatalog'?'default':k==='currency'?CURRENCY:''])),weights:emptyWeights()};
   }
   function validatePreferences(p) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error(tx('cx_pref_shape'));
@@ -151,5 +193,5 @@
     const rate=n=>applied.length?Math.round(100*n/applied.length):0;
     return {applied:applied.length,responded,interview,interview2:applied.filter(j=>reached(j,['interview2','offer'])).length,offer,response_rate:rate(responded),interview_rate:rate(interview),offer_rate:rate(offer)};
   }
-  return {VERSION,STATUS_KEYS,statusLabel,KEY,PREF_FIELDS,JOB_FIELDS,WEIGHT_KEYS,WEIGHT_MAX,WEIGHT_DEFAULT,emptyWeights,validateWeights,weightLabel,scoreCriteria,scoreFloor,recommended,tokens,today,now,safeUrl,emptyPreferences,emptyState,validatePreferences,validateJob,validateState,preferenceDocument,readPreferenceDocument,match,csv,markdown,writePreferences,transition,statistics};
+  return {VERSION,STATUS_KEYS,statusLabel,KEY,PREF_FIELDS,JOB_FIELDS,WEIGHT_KEYS,WEIGHT_MAX,WEIGHT_DEFAULT,emptyWeights,validateWeights,weightLabel,scoreCriteria,scoreFloor,recommended,CURRENCY,fromUrl,tokens,today,now,safeUrl,emptyPreferences,emptyState,validatePreferences,validateJob,validateState,preferenceDocument,readPreferenceDocument,match,csv,markdown,writePreferences,transition,statistics};
 });

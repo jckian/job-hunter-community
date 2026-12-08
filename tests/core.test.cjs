@@ -38,3 +38,25 @@ test('one linked preference file is overwritten by subsequent edits',async()=>{
 test('permission denial does not open or modify the selected file',async()=>{let opened=false;const result=await C.writePreferences({queryPermission:async()=> 'prompt',createWritable:async()=>{opened=true;}},C.emptyPreferences());assert.deepEqual(result,{written:false,reason:'permission'});assert.equal(opened,false);});
 test('write failure aborts the stream and reports the error',async()=>{let aborted=false;await assert.rejects(()=>C.writePreferences({queryPermission:async()=> 'granted',createWritable:async()=>({write:async()=>{throw new Error('disk full');},close:async()=>{},abort:async()=>{aborted=true;}})},C.emptyPreferences()),/disk full/);assert.equal(aborted,true);});
 test('static application has no outbound upload or original backend calls',async()=>{const script=await fs.readFile(path.join(__dirname,'../app.js'),'utf8');assert.doesNotMatch(script,/\bfetch\s*\(|XMLHttpRequest|sendBeacon|localhost:8765|jh-seen|joblog\.v1/);const html=await fs.readFile(path.join(__dirname,'../index.html'),'utf8');assert.doesNotMatch(html,/<script[^>]+src=["']https?:/);});
+test('a pasted URL fills in the company and title, and never names an aggregator',()=>{
+  const cases=[
+    ['https://job-boards.greenhouse.io/stripe/jobs/5678901',{company:'Stripe',title:''}],
+    ['https://jobs.ashbyhq.com/notion/8f2a1c3d-4b5e-6f70-8192-a3b4c5d6e7f8',{company:'Notion',title:''}],
+    ['https://jobs.smartrecruiters.com/Stripe/744000012345678-software-engineer',{company:'Stripe',title:'Software Engineer'}],
+    ['https://acme.wd1.myworkdayjobs.com/en-US/External/job/Taipei/Product-Designer_JR-123',{company:'Acme',title:'Product Designer'}],
+    ['https://www.linkedin.com/jobs/view/product-designer-at-airbnb-4239423',{company:'Airbnb',title:'Product Designer'}],
+    ['https://careers.google.com/jobs/results/12345-staff-interaction-designer/',{company:'Google',title:'Staff Interaction Designer'}],
+    ['https://www.indeed.com/viewjob?jk=abc123',{company:'',title:''}],
+    ['https://www.104.com.tw/job/abcd',{company:'',title:''}],
+    ['javascript:alert(1)',{company:'',title:''}],
+    ['',{company:'',title:''}],
+  ];
+  for (const [url,expected] of cases) assert.deepEqual(C.fromUrl(url),expected,url);
+  assert.deepEqual(C.fromUrl('https://boards.greenhouse.io/figma/jobs/4321?gh_src=abc'),{company:'Figma',title:''},'a tracking parameter is not a title');
+});
+test('expected salary is read in one currency, with no currency field to fill in',()=>{
+  assert.equal(C.CURRENCY,'USD');
+  assert.equal(C.emptyPreferences().currency,'USD');
+  assert.equal(C.validatePreferences({roles:'Designer'}).currency,'USD','a form that no longer sends a currency still gets one');
+  assert.equal(C.validatePreferences({roles:'Designer',currency:'TWD'}).currency,'TWD','an imported file keeps what it says');
+});

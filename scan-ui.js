@@ -16,7 +16,7 @@ function scanMessage(report){
   return report.message||'';
 }
 function showScanReport(){
-  if(!lastScan){$('scanStatus').textContent=tx('scan_idle');return;}
+  if(!lastScan){$('scanStatus').textContent='';return;}
   $('scanStatus').textContent=scanMessage(lastScan);
   const rows=(lastScan.reports||[]).map(r=>{
     const label=S.labelFor(r.key)||r.label||r.key;
