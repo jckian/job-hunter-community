@@ -1,32 +1,35 @@
 'use strict';
-const C = JobCore;
+const C = JobCore, I = JobI18N;
+// `tx`, not `t`: `t` is already a local in renderHeat.
+const tx = (key, ...args) => I.t(key, ...args);
 const $ = id => document.getElementById(id);
 // A distinct key for every deployment path; never reads an older app's storage.
 const storageKey = C.KEY + location.pathname.replace(/index\.html$/,'');
-const themeKey = storageKey + ':theme';
+const themeKey = storageKey + ':theme', langKey = storageKey + ':lang';
 let state=C.emptyState(), canWrite=true, preferenceHandle=null, fileAuthorized=false, fileBusy=false, importKind='';
 let lastStoredRaw=null;
 const esc = value => String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function notify(message) { $('message').textContent=message; $('message').hidden=false; clearTimeout(notify.timer); notify.timer=setTimeout(()=>$('message').hidden=true,6500); }
-function warning(message) { $('persistentWarning').textContent=message; $('persistentWarning').hidden=!message; }
+let warningState=null;
+function warning(key, ...args) { warningState=key?[key,...args]:null; $('persistentWarning').textContent=key?tx(key,...args):''; $('persistentWarning').hidden=!key; }
 try {
   const raw=localStorage.getItem(storageKey); lastStoredRaw=raw;
   if (raw) state=C.validateState(JSON.parse(raw));
   const probe=storageKey+':probe'; localStorage.setItem(probe,'1'); localStorage.removeItem(probe);
-} catch (e) { canWrite=false; warning('無法讀取或儲存本機資料，原始資料未被覆寫。請先匯出可讀取的資料、檢查瀏覽器儲存權限，再重新整理。'+e.message); }
+} catch (e) { canWrite=false; warning('warn_no_storage', e.message); }
 function save(next) {
   try {
-    if (!canWrite) throw new Error('目前無法安全寫入，請檢查上方提示');
-    if (localStorage.getItem(storageKey)!==lastStoredRaw) throw new Error('另一個分頁已更新資料，請重新整理後再編輯');
+    if (!canWrite) throw new Error(tx('err_unsafe_write'));
+    if (localStorage.getItem(storageKey)!==lastStoredRaw) throw new Error(tx('err_other_tab'));
     const valid=C.validateState(next), raw=JSON.stringify(valid);
     const preferencesChanged=JSON.stringify(valid.preferences)!==JSON.stringify(state.preferences)||valid.preferencesUpdatedAt!==state.preferencesUpdatedAt;
     localStorage.setItem(storageKey,raw); lastStoredRaw=raw; state=valid;
     if(preferencesChanged)Promise.resolve().then(()=>window.preferenceChanged?.());
     return true;
-  } catch (e) { warning('未儲存：'+e.message+'。請下載備份，避免遺失資料。'); notify('儲存失敗：'+e.message); return false; }
+  } catch (e) { warning('warn_not_saved', e.message); notify(tx('msg_save_failed',e.message)); return false; }
 }
-window.addEventListener('storage',e=>{ if (e.key===storageKey) warning('另一個分頁已變更這份資料。請重新整理後再編輯，避免覆蓋新內容。'); });
-function displayTime(s) { const d=new Date(s); return Number.isFinite(d.getTime())?d.toLocaleString('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'尚未儲存'; }
+window.addEventListener('storage',e=>{ if (e.key===storageKey) warning('warn_other_tab'); });
+function displayTime(s) { const d=new Date(s); return Number.isFinite(d.getTime())?d.toLocaleString(tx('locale'),{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):tx('time_unsaved'); }
 function setTheme(theme) { document.documentElement.dataset.theme=theme; $('tLight').classList.toggle('on',theme==='light'); $('tDark').classList.toggle('on',theme==='dark'); try {localStorage.setItem(themeKey,theme);}catch{} }
 let savedTheme; try {savedTheme=localStorage.getItem(themeKey);}catch{}
 setTheme(savedTheme || (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
@@ -41,10 +44,11 @@ document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>switchTab(el.
 window.addEventListener('hashchange',()=>switchTab(location.hash.slice(1)));
 function populatePreferences() {
   for (const key of C.PREF_FIELDS) $('preferenceForm').elements.namedItem(key).value=state.preferences[key];
-  $('preferenceSaved').textContent=state.preferencesUpdatedAt?'上次儲存 '+displayTime(state.preferencesUpdatedAt):'尚未設定';
+  $('preferenceSaved').textContent=state.preferencesUpdatedAt?tx('pf_saved_at',displayTime(state.preferencesUpdatedAt)):tx('pf_saved_never');
 }
 let ranked=true,logFilter='all';
-const logFilters={all:['投遞總數',()=>true],waiting:['等待回覆',j=>['applied','screening'].includes(j.status)],interview:['面試中',j=>['interview','interview2'].includes(j.status)],offer:['Offer',j=>j.status==='offer'],rejected:['婉拒',j=>j.status==='rejected'],withdrawn:['已撤回',j=>j.status==='withdrawn']};
+// The label is a key, looked up when the row is drawn, so a language switch reaches it.
+const logFilters={all:['log_all',()=>true],waiting:['log_waiting',j=>['applied','screening'].includes(j.status)],interview:['log_interview',j=>['interview','interview2'].includes(j.status)],offer:['log_offer',j=>j.status==='offer'],rejected:['log_rejected',j=>j.status==='rejected'],withdrawn:['log_withdrawn',j=>j.status==='withdrawn']};
 function render() {
   const p=state.preferences,applied=state.jobs.filter(j=>j.appliedDate),saved=state.jobs.filter(j=>j.status==='saved');
   $('chipSave').textContent=saved.length||'';$('chipApps').textContent=applied.length?'('+applied.length+')':'';
@@ -56,68 +60,68 @@ function render() {
     ['LinkedIn','https://www.linkedin.com/jobs/search/?'+new URLSearchParams({keywords:role,location:place,...(p.workMode==='remote'?{f_WT:'2'}:{})})],
     ['Google','https://www.google.com/search?'+new URLSearchParams({q:q?q+' jobs':'jobs'})]
   ];
-  $('searchLinks').innerHTML='<span class="small">到其他平台搜尋：</span>'+searches.map(([name,url])=>`<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name} ↗</a>`).join('')+'<span class="external-search-help small">帶入第一個職稱（或技能）與地點；Glassdoor 將地點併入關鍵字。外站結果不會自動匯入，可複製職缺網址後按「＋ 新增職缺」。</span>'+(q?'':'<button class="link" id="setPreferenceLink">設定偏好 →</button>');
+  $('searchLinks').innerHTML=`<span class="small">${esc(tx('find_search_other'))}</span>`+searches.map(([name,url])=>`<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name} ↗</a>`).join('')+`<span class="external-search-help small">${esc(tx('find_search_help'))}</span>`+(q?'':`<button class="link" id="setPreferenceLink">${esc(tx('find_set_pref'))}</button>`);
   if($('setPreferenceLink'))$('setPreferenceLink').onclick=()=>switchTab('preferences');
-  $('saveHint').textContent=`之後要投的職缺 · ${saved.length} 個`;
-  $('saveRows').innerHTML=saved.map(jobRow).join('')||'<div class="empty"><b>還沒有待投職缺</b><br>從「職缺」加入待投，或在上方貼網址補上公司與職稱。</div>';
-  $('backupStatus').textContent=state.lastBackupAt?'上次下載完整備份：'+displayTime(state.lastBackupAt):'尚未下載過完整備份。';
+  $('saveHint').textContent=tx('save_hint',saved.length);
+  $('saveRows').innerHTML=saved.map(jobRow).join('')||`<div class="empty"><b>${esc(tx('save_empty_t'))}</b><br>${esc(tx('save_empty_p'))}</div>`;
+  $('backupStatus').textContent=state.lastBackupAt?tx('bk_status',displayTime(state.lastBackupAt)):tx('bk_status_never');
   renderJobs();renderLog();renderStats();renderHeat(applied.map(j=>({...j,applied_date:j.appliedDate})));
 }
 function jobRow(j) {
   const m=j.source?JobScanner.assess(j,state.preferences):C.match(j,state.preferences),url=C.safeUrl(j.url);
-  return `<div class="row jobrow"><div class="score" title="${esc(m.excluded.length?'排除條件：'+m.excluded.join('、'):'依設定的職稱、地點、技能與工作型態比對')}">${m.score??'–'}</div><div class="sub">${esc(j.company)}</div><div class="big">${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}</div><div class="tags">${esc(j.location||'—')}</div><div class="tags">${C.STATUS[j.status]}${j.source?`<small class="job-source">來源：${esc(j.source)}</small>`:''}</div><div class="rowbtns"><button class="act" data-edit="${esc(j.id)}">編輯</button>${j.status==='discovered'?`<button class="act" data-move="${esc(j.id)}" data-status="saved">＋ 待投</button>`:''}${j.status==='saved'?`<button class="act" data-move="${esc(j.id)}" data-status="applied">✓ 已投遞</button><button class="x" data-move="${esc(j.id)}" data-status="discovered" title="移出待投">✕</button>`:''}</div></div>`;
+  return `<div class="row jobrow"><div class="score" title="${esc(m.excluded.length?tx('row_excluded_tip',m.excluded.join(tx('list_sep'))):tx('row_score_tip'))}">${m.score??'–'}</div><div class="sub">${esc(j.company)}</div><div class="big">${url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}</div><div class="tags">${esc(j.location||'—')}</div><div class="tags">${esc(C.statusLabel(j.status))}${j.source?`<small class="job-source">${esc(tx('row_source',j.source))}</small>`:''}</div><div class="rowbtns"><button class="act" data-edit="${esc(j.id)}">${esc(tx('row_edit'))}</button>${j.status==='discovered'?`<button class="act" data-move="${esc(j.id)}" data-status="saved">${esc(tx('row_to_apply'))}</button>`:''}${j.status==='saved'?`<button class="act" data-move="${esc(j.id)}" data-status="applied">${esc(tx('row_applied'))}</button><button class="x" data-move="${esc(j.id)}" data-status="discovered" title="${esc(tx('row_unsave_tip'))}">✕</button>`:''}</div></div>`;
 }
 function renderJobs() {
   const q=$('jobSearch').value.trim().toLocaleLowerCase();
   const jobs=state.jobs.filter(j=>(!j.source||j.status!=='discovered'||JobScanner.assess(j,state.preferences).eligible)&&[j.company,j.title,j.location,j.notes].join(' ').toLocaleLowerCase().includes(q));
   jobs.sort((a,b)=>ranked?((b.source?JobScanner.assess(b,state.preferences):C.match(b,state.preferences)).score??-1)-((a.source?JobScanner.assess(a,state.preferences):C.match(a,state.preferences)).score??-1):b.updatedAt.localeCompare(a.updatedAt));
-  $('rankJobs').textContent=ranked?'依偏好排名 ↓':'最近更新 ↓';
-  $('findCount').textContent=jobs.length+' 個職缺';
-  $('jobRows').innerHTML=jobs.map(jobRow).join('')||'<div class="empty"><b>還沒有符合條件的職缺</b><br>按「新增職缺」開始整理自己的清單。</div>';
+  $('rankJobs').textContent=tx(ranked?'find_rank_on':'find_rank_off');
+  $('findCount').textContent=tx('find_count',jobs.length);
+  $('jobRows').innerHTML=jobs.map(jobRow).join('')||`<div class="empty"><b>${esc(tx('find_empty_t'))}</b><br>${esc(tx('find_empty_p'))}</div>`;
 }
 function renderLog() {
   const applied=state.jobs.filter(j=>j.appliedDate),q=$('logSearch').value.toLocaleLowerCase();
-  $('funnel').innerHTML=Object.entries(logFilters).map(([key,[label,test]])=>`<button class="stat f-${key}${logFilter===key?' on':''}" data-filter="${key}"><div class="n">${applied.filter(test).length}</div><div class="k">${label}</div></button>`).join('');
+  $('funnel').innerHTML=Object.entries(logFilters).map(([key,[label,test]])=>`<button class="stat f-${key}${logFilter===key?' on':''}" data-filter="${key}"><div class="n">${applied.filter(test).length}</div><div class="k">${esc(tx(label))}</div></button>`).join('');
   const jobs=applied.filter(logFilters[logFilter][1]).filter(j=>[j.company,j.title,j.notes].join(' ').toLocaleLowerCase().includes(q)).sort((a,b)=>b.appliedDate.localeCompare(a.appliedDate));
-  $('appScope').textContent=(logFilter==='all'?'我投過的工作':logFilters[logFilter][0])+' · '+jobs.length+' 筆';
-  $('appRows').innerHTML=jobs.map(j=>`<div class="row approw"><div><input type="date" class="dateinput" aria-label="${esc(j.company)} 投遞日期" data-date="${esc(j.id)}" value="${j.appliedDate}"></div><div class="sub">${esc(j.company)}</div><div class="big">${C.safeUrl(j.url)?`<a href="${esc(C.safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}${j.followupDate?`<small class="followup">追蹤 ${j.followupDate}</small>`:''}</div><div class="tags">${esc(j.location||'—')}</div><div><select aria-label="${esc(j.company)} 進度" class="st-${j.status}" data-progress="${esc(j.id)}">${Object.entries(C.STATUS).filter(([key])=>!['discovered','saved'].includes(key)).map(([key,label])=>`<option value="${key}" ${j.status===key?'selected':''}>${label}</option>`).join('')}</select></div><div class="acts"><button class="act" data-edit="${esc(j.id)}">編輯</button></div></div>`).join('')||'<div class="empty"><b>這個條件下還沒有投遞紀錄</b></div>';
+  $('appScope').textContent=tx('log_scope',tx(logFilter==='all'?'log_mine':logFilters[logFilter][0]),jobs.length);
+  $('appRows').innerHTML=jobs.map(j=>`<div class="row approw"><div><input type="date" class="dateinput" aria-label="${esc(tx('log_date_al',j.company))}" data-date="${esc(j.id)}" value="${j.appliedDate}"></div><div class="sub">${esc(j.company)}</div><div class="big">${C.safeUrl(j.url)?`<a href="${esc(C.safeUrl(j.url))}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:esc(j.title)}${j.followupDate?`<small class="followup">${esc(tx('log_followup',j.followupDate))}</small>`:''}</div><div class="tags">${esc(j.location||'—')}</div><div><select aria-label="${esc(tx('log_status_al',j.company))}" class="st-${j.status}" data-progress="${esc(j.id)}">${I.STATUS_KEYS.filter(key=>!['discovered','saved'].includes(key)).map(key=>`<option value="${key}" ${j.status===key?'selected':''}>${esc(C.statusLabel(key))}</option>`).join('')}</select></div><div class="acts"><button class="act" data-edit="${esc(j.id)}">${esc(tx('row_edit'))}</button></div></div>`).join('')||`<div class="empty"><b>${esc(tx('log_empty'))}</b></div>`;
 }
 function updateJob(id,change) {
-  try{const job=state.jobs.find(j=>j.id===id);if(!job)return;const updated=change(job);if(save({...state,jobs:state.jobs.map(j=>j.id===id?updated:j)})){render();notify('紀錄已更新');}else render();}catch(e){notify(e.message);render();}
+  try{const job=state.jobs.find(j=>j.id===id);if(!job)return;const updated=change(job);if(save({...state,jobs:state.jobs.map(j=>j.id===id?updated:j)})){render();notify(tx('msg_updated'));}else render();}catch(e){notify(e.message);render();}
 }
 document.addEventListener('click',e=>{const move=e.target.closest('[data-move]'),filter=e.target.closest('[data-filter]');if(move)updateJob(move.dataset.move,j=>C.transition(j,move.dataset.status));if(filter){logFilter=logFilter===filter.dataset.filter?'all':filter.dataset.filter;renderLog();}});
 document.addEventListener('change',e=>{if(e.target.dataset.progress)updateJob(e.target.dataset.progress,j=>C.transition(j,e.target.value));if(e.target.dataset.date)updateJob(e.target.dataset.date,j=>C.validateJob({...j,appliedDate:e.target.value,updatedAt:C.now()}));});
 function renderStats() {
   const jobs=state.jobs.filter(j=>j.appliedDate),s=C.statistics(jobs);
-  const totals=[['投遞總數',s.applied,''],['有回覆',s.responded,s.response_rate+'%'],['進面試',s.interview,s.interview_rate+'%'],['二面',s.interview2,''],['OFFER',s.offer,s.offer_rate+'%']];
+  const totals=[[tx('stats_total'),s.applied,''],[tx('stats_responded'),s.responded,s.response_rate+'%'],[tx('stats_interview'),s.interview,s.interview_rate+'%'],[tx('stats_i2'),s.interview2,''],[tx('stats_offer'),s.offer,s.offer_rate+'%']];
   $('statTotals').innerHTML=totals.map(([k,n,sub])=>`<div class="stat flat"><div class="n">${n}</div><div class="k">${k} ${sub}</div></div>`).join('');
-  const nodes=[{key:'total',label:'投遞總數',n:jobs.length,col:0}],links=[];
+  const nodes=[{key:'total',label:tx('sk_total'),n:jobs.length,col:0}],links=[];
   const mapping={offer:'offer',interview2:'i2',interview:'i1',screening:'screening',applied:'waiting',rejected:'rej_resume',withdrawn:'silent'};
-  for(const [status,label] of [['offer','Offer'],['interview2','二面'],['interview','一面'],['screening','履歷篩選'],['applied','等待回覆'],['rejected','未錄取'],['withdrawn','已撤回']]){
+  for(const [status,label] of [['offer',tx('log_offer')],['interview2',tx('st_interview2')],['interview',tx('st_interview')],['screening',tx('st_screening')],['applied',tx('sk_waiting')],['rejected',tx('sk_rejected')],['withdrawn',tx('st_withdrawn')]]){
     const n=jobs.filter(j=>j.status===status).length;if(n){const key=mapping[status];nodes.push({key,label,n,col:1});links.push({source:'total',target:key,n});}
   }
   renderSankey({nodes,links});
-  $('rates').innerHTML=jobs.length?[['title','職稱'],['company','公司'],['location','地點']].map(([field,label])=>{
-    const groups=new Map();for(const j of jobs){const key=j[field]||'未註明';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(j);}
-    return `<div class="listhead"><b>${label}</b><span class="u-meta">面試率 = 曾進面試 ÷ 投遞數</span></div><div class="sheet"><div class="row head raterow"><div>${label}</div><div>投遞</div><div>回覆</div><div>面試</div><div>面試率</div></div>${[...groups].sort((a,b)=>b[1].length-a[1].length).map(([key,rows])=>{const x=C.statistics(rows);return `<div class="row raterow${rows.length<8?' thin':''}"><div class="big">${esc(key)}</div><div>${x.applied}</div><div>${x.responded}</div><div>${x.interview}</div><div class="barwrap"><span class="bar wide"><i style="width:${x.interview_rate}%"></i></span>${x.interview_rate}%</div></div>`;}).join('')}</div>`;
-  }).join(''):'<div class="empty">新增投遞紀錄後，這裡會依職稱、公司與地點統計。</div>';
-  $('reads').innerHTML=`<li>投了 <b>${s.applied}</b> 份，有回覆 <b>${s.responded}</b> 份、進到面試 <b>${s.interview}</b> 份、Offer <b>${s.offer}</b> 份。</li><li>面試及 Offer 統計包含已記錄的歷程；流向圖顯示目前進度。少於 8 筆的分類樣本有限，僅供參考。</li>`;
+  $('rates').innerHTML=jobs.length?[['title',tx('rate_title')],['company',tx('rate_company')],['location',tx('rate_location')]].map(([field,label])=>{
+    const groups=new Map();for(const j of jobs){const key=j[field]||tx('rate_unstated');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(j);}
+    return `<div class="listhead"><b>${esc(label)}</b><span class="u-meta">${esc(tx('rate_formula'))}</span></div><div class="sheet"><div class="row head raterow"><div>${esc(label)}</div><div>${esc(tx('rate_applied'))}</div><div>${esc(tx('rate_replied'))}</div><div>${esc(tx('rate_interview'))}</div><div>${esc(tx('rate_rate'))}</div></div>${[...groups].sort((a,b)=>b[1].length-a[1].length).map(([key,rows])=>{const x=C.statistics(rows);return `<div class="row raterow${rows.length<8?' thin':''}"><div class="big">${esc(key)}</div><div>${x.applied}</div><div>${x.responded}</div><div>${x.interview}</div><div class="barwrap"><span class="bar wide"><i style="width:${x.interview_rate}%"></i></span>${x.interview_rate}%</div></div>`;}).join('')}</div>`;
+  }).join(''):`<div class="empty">${esc(tx('rate_empty'))}</div>`;
+  $('reads').innerHTML=`<li>${tx('reads_1',s.applied,s.responded,s.interview,s.offer)}</li><li>${esc(tx('reads_2'))}</li>`;
 }
 
 document.addEventListener('click',e=>{const button=e.target.closest('[data-edit]');if(button)editJob(button.dataset.edit);});
-for(const [status,label] of Object.entries(C.STATUS)){ $('jobStatus').add(new Option(label,status)); }
 $('jobSearch').oninput=renderJobs; $('logSearch').oninput=renderLog; $('rankJobs').onclick=()=>{ranked=!ranked;renderJobs();};
 function editJob(id='',initialStatus='discovered') {
   const job=state.jobs.find(j=>j.id===id),form=$('jobForm'); form.reset();
   for(const key of C.JOB_FIELDS) if(form.elements.namedItem(key)) form.elements.namedItem(key).value=job?.[key] || (key==='status'?initialStatus:key==='workMode'?'unknown':'');
-  $('jobDialogTitle').textContent=job?'編輯工作':'新增工作';$('deleteJob').hidden=!job;
-  $('jobHistory').innerHTML=job?.history.length?'<details><summary>進度歷程</summary><ul>'+job.history.map(h=>`<li>${esc(displayTime(h.at))} · ${C.STATUS[h.status]}</li>`).join('')+'</ul></details>':'';
+  $('jobDialogTitle').dataset.i18n=job?'dlg_edit':'dlg_new';
+  $('jobDialogTitle').textContent=tx($('jobDialogTitle').dataset.i18n);$('deleteJob').hidden=!job;
+  $('jobHistory').innerHTML=job?.history.length?`<details><summary>${esc(tx('dlg_history'))}</summary><ul>`+job.history.map(h=>`<li>${esc(displayTime(h.at))} · ${esc(C.statusLabel(h.status))}</li>`).join('')+'</ul></details>':'';
   $('jobDialog').showModal();
 }
 $('addJob').onclick=()=>editJob();
 $('addSaved').onclick=()=>editJob('','saved');
 $('addApplied').onclick=()=>{editJob('','applied');$('jobForm').elements.appliedDate.value=C.today();};
-$('saveUrlButton').onclick=()=>{const url=$('saveUrl').value.trim();if(!C.safeUrl(url)){notify('請貼上有效的 http 或 https 職缺網址');return;}editJob('','saved');$('jobForm').elements.url.value=url;};
+$('saveUrlButton').onclick=()=>{const url=$('saveUrl').value.trim();if(!C.safeUrl(url)){notify(tx('msg_bad_url'));return;}editJob('','saved');$('jobForm').elements.url.value=url;};
 $('saveUrl').onkeydown=e=>{if(e.key==='Enter')$('saveUrlButton').click();};
 $('closeJob').onclick=()=>$('jobDialog').close();
 $('jobStatus').onchange=()=>{const el=$('jobForm').elements.appliedDate;if(!el.value && !['discovered','saved','withdrawn'].includes($('jobStatus').value))el.value=C.today();};
@@ -126,45 +130,45 @@ $('jobForm').onsubmit=e=>{
   try{
     const data=Object.fromEntries(new FormData(e.target)),old=state.jobs.find(j=>j.id===data.id),time=C.now();
     if(['discovered','saved'].includes(data.status)) data.appliedDate='';
-    if(!data.company.trim()||!data.title.trim())throw new Error('請填寫公司與職稱');
-    const url=C.safeUrl(data.url); if(data.url&&!url)throw new Error('請填入 http 或 https 網址');
+    if(!data.company.trim()||!data.title.trim())throw new Error(tx('err_required_fields'));
+    const url=C.safeUrl(data.url); if(data.url&&!url)throw new Error(tx('err_bad_url'));
     const duplicate=state.jobs.find(j=>j.id!==data.id&&((url&&j.url===url)||(!url&&j.company.toLocaleLowerCase()===data.company.trim().toLocaleLowerCase()&&j.title.toLocaleLowerCase()===data.title.trim().toLocaleLowerCase())));
-    if(duplicate&&!confirm('已有相同網址或公司職稱的紀錄，仍要儲存這筆嗎？'))return;
+    if(duplicate&&!confirm(tx('ask_duplicate')))return;
     const history=[...(old?.history||[])]; if(!old||old.status!==data.status)history.push({status:data.status,at:time});
     const id=old?.id||(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
     const job=C.validateJob({...old,...data,url,id,createdAt:old?.createdAt||time,updatedAt:time,history});
-    if(save({...state,jobs:[...state.jobs.filter(j=>j.id!==id),job]})){ $('jobDialog').close();render();notify('工作紀錄已儲存'); }
+    if(save({...state,jobs:[...state.jobs.filter(j=>j.id!==id),job]})){ $('jobDialog').close();render();notify(tx('msg_saved_record')); }
   }catch(error){notify(error.message);}
 };
-$('deleteJob').onclick=()=>{const id=$('jobForm').elements.id.value;if(confirm('確定刪除這筆工作與其進度歷程？')&&save({...state,jobs:state.jobs.filter(j=>j.id!==id)})){$('jobDialog').close();render();notify('已刪除紀錄');}};
+$('deleteJob').onclick=()=>{const id=$('jobForm').elements.id.value;if(confirm(tx('ask_delete'))&&save({...state,jobs:state.jobs.filter(j=>j.id!==id)})){$('jobDialog').close();render();notify(tx('msg_deleted'));}};
 
 function download(name,content,type='application/json') {
   const url=URL.createObjectURL(new Blob([content],{type:type+';charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
 }
-function downloadPreferences() {download('preference.json',JSON.stringify(C.preferenceDocument(state.preferences),null,2));notify('已下載目前儲存的偏好');}
+function downloadPreferences() {download('preference.json',JSON.stringify(C.preferenceDocument(state.preferences),null,2));notify(tx('msg_pref_downloaded'));}
 $('downloadPreference').onclick=downloadPreferences;
 $('downloadPreferenceMd').onclick=()=>download('preference.md',C.markdown(state.preferences),'text/markdown');
 $('exportCsv').onclick=()=>download('job-records-'+C.today()+'.csv',C.csv(state.jobs),'text/csv');
-function exportBackup() {const next={...state,lastBackupAt:C.now()};download('job-hunter-backup-'+C.today()+'.json',JSON.stringify({...next,type:'job-hunter-backup'},null,2));if(canWrite)save(next);render();notify('已下載完整備份，請妥善保存');}
+function exportBackup() {const next={...state,lastBackupAt:C.now()};download('job-hunter-backup-'+C.today()+'.json',JSON.stringify({...next,type:'job-hunter-backup'},null,2));if(canWrite)save(next);render();notify(tx('msg_backup_downloaded'));}
 $('exportBackup').onclick=exportBackup;
 function openImport(kind){importKind=kind;$('fileInput').value='';$('fileInput').click();}
 $('importPreference').onclick=()=>openImport('preferences');$('importBackup').onclick=()=>openImport('backup');
 $('fileInput').onchange=async e=>{
   const file=e.target.files[0];if(!file)return;
   try{
-    if(file.size>20*1024*1024)throw new Error('檔案超過 20 MB，請選擇較小的備份');
+    if(file.size>20*1024*1024)throw new Error(tx('err_too_big'));
     const value=JSON.parse(await file.text());
     if(importKind==='preferences'){
       const p=C.readPreferenceDocument(value);
-      if(!confirm('匯入後會取代目前的偏好；工作紀錄保持不變。繼續嗎？'))return;
-      if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify('已匯入偏好，原有工作紀錄保持不變');}
+      if(!confirm(tx('ask_import_pref')))return;
+      if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify(tx('msg_pref_imported'));}
     }else{
-      if(value.type!=='job-hunter-backup')throw new Error('請選擇完整備份檔');
+      if(value.type!=='job-hunter-backup')throw new Error(tx('err_not_backup'));
       const next=C.validateState(value);
-      if(!confirm(`備份包含 ${next.jobs.length} 筆工作。還原會取代此網站目前的偏好與工作紀錄。繼續嗎？`))return;
-      if(save(next)){populatePreferences();render();await syncPreferenceFile();notify('已還原備份');}
+      if(!confirm(tx('ask_restore',next.jobs.length)))return;
+      if(save(next)){populatePreferences();render();await syncPreferenceFile();notify(tx('msg_backup_restored'));}
     }
-  }catch(error){notify('匯入失敗：'+error.message);}
+  }catch(error){notify(tx('msg_import_failed',error.message));}
 };
 
 // Persist only the file handle in IndexedDB. The browser controls file permission.
@@ -174,53 +178,53 @@ function handleDb(action,value) {return new Promise((resolve,reject)=>{
   request.onerror=()=>reject(request.error);
   request.onsuccess=()=>{const db=request.result,tx=db.transaction('handles',action==='get'?'readonly':'readwrite'),store=tx.objectStore('handles');const req=action==='get'?store.get(storageKey):action==='delete'?store.delete(storageKey):store.put(value,storageKey);tx.oncomplete=()=>{db.close();resolve(req.result);};tx.onerror=()=>{db.close();reject(tx.error);};};
 });}
-function fileMessage(message) {$('fileStatus').textContent=message;$('resumePreference').hidden=!preferenceHandle||fileAuthorized;$('unlinkPreference').hidden=!preferenceHandle;}
+let fileState=['file_none'];
+function fileMessage(key, ...args) {fileState=[key,...args];$('fileStatus').textContent=tx(key,...args);$('resumePreference').hidden=!preferenceHandle||fileAuthorized;$('unlinkPreference').hidden=!preferenceHandle;}
 async function syncPreferenceFile() {
-  if(!preferenceHandle){fileMessage('尚未連結檔案。偏好已保存在瀏覽器，可隨時下載 preference.json。');return;}
-  if(fileBusy){fileMessage('正在寫入檔案，請稍後再儲存。');return;}
+  if(!preferenceHandle){fileMessage('file_none');return;}
+  if(fileBusy){fileMessage('file_busy');return;}
   fileBusy=true;
   try{
     const result=await C.writePreferences(preferenceHandle,state.preferences);
-    if(!result.written){fileAuthorized=false;fileMessage('瀏覽器內偏好已儲存，但檔案尚未更新。請按「重新授權寫入」。');return;}
-    fileAuthorized=true;fileMessage('已更新 '+preferenceHandle.name+' · '+displayTime(C.now()));
-  }catch(error){fileAuthorized=false;fileMessage('瀏覽器內偏好已儲存，但檔案寫入失敗：'+error.message+'。可重新授權或下載偏好檔。');}
+    if(!result.written){fileAuthorized=false;fileMessage('file_not_written');return;}
+    fileAuthorized=true;fileMessage('file_written',preferenceHandle.name,displayTime(C.now()));
+  }catch(error){fileAuthorized=false;fileMessage('file_write_failed',error.message);}
   finally{fileBusy=false;}
 }
 $('preferenceForm').onsubmit=async e=>{
   e.preventDefault();const submit=e.target.querySelector('[type=submit]');submit.disabled=true;
-  try{const p=C.validatePreferences(Object.fromEntries(new FormData(e.target)));if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify('偏好已儲存於瀏覽器；檔案狀態請見下方');}}
+  try{const p=C.validatePreferences(Object.fromEntries(new FormData(e.target)));if(save({...state,preferences:p,preferencesUpdatedAt:C.now()})){populatePreferences();render();await syncPreferenceFile();notify(tx('msg_pref_saved'));}}
   catch(error){notify(error.message);}finally{submit.disabled=false;}
 };
 $('linkPreference').onclick=async()=>{
-  if(!window.showSaveFilePicker){notify('此瀏覽器不支援直接寫檔，請使用下載與匯入偏好檔。');return;}
+  if(!window.showSaveFilePicker){notify(tx('msg_no_file_api'));return;}
   try{
-    const handle=await showSaveFilePicker({suggestedName:'preference.json',types:[{description:'JSON 偏好檔',accept:{'application/json':['.json']}}]});
+    const handle=await showSaveFilePicker({suggestedName:'preference.json',types:[{description:tx('file_picker_desc'),accept:{'application/json':['.json']}}]});
     const file=await handle.getFile();
     if(file.size>0){
-      let existing;try{if(file.size>1024*1024)throw new Error('檔案太大');existing=C.readPreferenceDocument(JSON.parse(await file.text()));}catch{notify('這不是本工具的偏好檔，未覆寫。請選擇新的檔名。');return;}
-      if(!confirm('此檔案已有偏好。連結時將先讀取檔案內容，取代目前瀏覽器偏好；之後每次儲存會覆寫這個檔案。繼續嗎？'))return;
+      let existing;try{if(file.size>1024*1024)throw new Error(tx('err_file_too_big'));existing=C.readPreferenceDocument(JSON.parse(await file.text()));}catch{notify(tx('msg_not_our_file'));return;}
+      if(!confirm(tx('ask_link_existing')))return;
       if(!save({...state,preferences:existing,preferencesUpdatedAt:C.now()}))return;
       populatePreferences();render();
     }
     preferenceHandle=handle;fileAuthorized=true;
-    try{await handleDb('put',handle);}catch{notify('本次可寫入；瀏覽器無法記住檔案連結，下次需重新連結。');}
+    try{await handleDb('put',handle);}catch{notify(tx('msg_handle_not_kept'));}
     await syncPreferenceFile();
-  }catch(error){if(error.name!=='AbortError')notify('無法連結檔案：'+error.message);}
+  }catch(error){if(error.name!=='AbortError')notify(tx('msg_link_failed',error.message));}
 };
-$('resumePreference').onclick=async()=>{try{if(await preferenceHandle.requestPermission({mode:'readwrite'})==='granted'){fileAuthorized=true;await syncPreferenceFile();}else fileMessage('尚未取得寫入權限，偏好仍保存在瀏覽器。');}catch(error){fileMessage('授權失敗：'+error.message);}};
-$('unlinkPreference').onclick=async()=>{preferenceHandle=null;fileAuthorized=false;try{await handleDb('delete');}catch{}fileMessage('已解除連結，原本的本機檔案沒有刪除。');};
+$('resumePreference').onclick=async()=>{try{if(await preferenceHandle.requestPermission({mode:'readwrite'})==='granted'){fileAuthorized=true;await syncPreferenceFile();}else fileMessage('file_no_permission');}catch(error){fileMessage('file_permission_failed',error.message);}};
+$('unlinkPreference').onclick=async()=>{preferenceHandle=null;fileAuthorized=false;try{await handleDb('delete');}catch{}fileMessage('file_unlinked');};
 $('resetData').onclick=async()=>{
-  if(!confirm('建議先下載完整備份。確定清除這個網站的所有偏好與工作紀錄？'))return;
-  if(prompt('請輸入 CLEAR 確認清除')!=='CLEAR')return;
-  if(save(C.emptyState())){preferenceHandle=null;fileAuthorized=false;try{await handleDb('delete');}catch{}populatePreferences();render();fileMessage('已解除檔案連結，原本檔案保持不變。');notify('已清除這個版本的資料');}
+  if(!confirm(tx('ask_reset')))return;
+  if(prompt(tx('ask_reset_prompt'))!=='CLEAR')return;
+  if(save(C.emptyState())){preferenceHandle=null;fileAuthorized=false;try{await handleDb('delete');}catch{}populatePreferences();render();fileMessage('file_reset');notify(tx('msg_cleared'));}
 };
 const SK = { W: 1000, H: 420, NODE: 13, GAP: 16, RIGHT: 132 };
 function renderSankey(sk) {
   const nodes = sk.nodes || [], links = sk.links || [];
   const total = (nodes.find(n => n.key === "total") || {}).n || 0;
   if (!total) {
-    $("sankey").innerHTML = `<div class="empty"><b>還沒有投遞紀錄</b><br>
-      在「紀錄」頁新增幾筆,這裡就會畫出流向圖</div>`;
+    $("sankey").innerHTML = `<div class="empty"><b>${esc(tx('sk_empty_t'))}</b><br>${esc(tx('sk_empty_p'))}</div>`;
     $("sankeyNote").textContent = "";
     return;
   }
@@ -261,7 +265,7 @@ function renderSankey(sk) {
     return `<path class="fl ${up ? "up" : "out"}" style="fill:var(--sk-${l.target}, var(--faint))"
       d="M${r(x0)},${r(ya)} C${r(cx)},${r(ya)} ${r(cx)},${r(yb)} ${r(x1)},${r(yb)}
          L${r(x1)},${r(yb + h)} C${r(cx)},${r(yb + h)} ${r(cx)},${r(ya + h)} ${r(x0)},${r(ya + h)} Z"
-      ><title>${esc(box[l.source].label)} → ${esc(box[l.target].label)}:${l.n} 筆</title></path>`;
+      ><title>${esc(tx('sk_link_tip',box[l.source].label,box[l.target].label,l.n))}</title></path>`;
   }).join("");
   const drawn = nodes.map(n => {
     const b = box[n.key];
@@ -272,8 +276,8 @@ function renderSankey(sk) {
   }).join("");
   $("sankey").innerHTML =
     `<svg viewBox="0 -14 ${SK.W} ${SK.H + 28}" role="img"
-          aria-label="投遞流向圖:總共 ${total} 筆投遞">${ribbons}${drawn}</svg>`;
-  $("sankeyNote").textContent = '每筆已投遞工作依目前進度計算一次；面試率依已記錄的進度歷程計算。';
+          aria-label="${esc(tx('sk_aria',total))}">${ribbons}${drawn}</svg>`;
+  $("sankeyNote").textContent = tx('sk_note');
 }
 
 
@@ -281,7 +285,6 @@ const HEAT_MID = 5, HEAT_CAP = 10;
 const heatShade = n => n <= HEAT_MID
   ? ["on", (n - 1) / (HEAT_MID - 1)]
   : ["on2", (Math.min(n, HEAT_CAP) - HEAT_MID) / (HEAT_CAP - HEAT_MID)];
-const WEEKDAY = "日一二三四五六";
 let heatCap = "";
 function renderHeat(apps) {
   const per = {};
@@ -297,7 +300,7 @@ function renderHeat(apps) {
   for (let w = 0; w < weeks; w++) {
     const sun = shift(start, w * 7), m = sun.getMonth();
     // label the column where a month starts; skip a first-column label that would collide
-    html += `<span class="hm">${m !== lastMonth && (w > 0 || sun.getDate() <= 21) ? `${m + 1}月` : ""}</span>`;
+    html += `<span class="hm">${m !== lastMonth && (w > 0 || sun.getDate() <= 21) ? `${tx('heat_months')[m]}` : ""}</span>`;
     lastMonth = m;
     for (let i = 0; i < 7; i++) {
       const d = shift(sun, i);
@@ -316,14 +319,14 @@ function renderHeat(apps) {
   for (let d = per[key(now)] ? now : shift(now, -1); per[key(d)]; d = shift(d, -1)) streak++;
 
   $("heatGrid").innerHTML = html;
-  $("heatSum").textContent = `近兩個月 ${total} 份`;
-  heatCap = `本週 ${week} 份 · 連續 ${streak} 天`;
+  $("heatSum").textContent = tx('heat_sum',total);
+  heatCap = tx('heat_cap',week,streak);
   $("heatCap").textContent = heatCap;
 }
 function toggleHeat(min = !$("heat").classList.contains("min")) {
   $("heat").classList.toggle("min", min);
   $("heatMin").textContent = min ? "+" : "–";
-  $("heatMin").title = min ? "展開" : "收合";
+  $("heatMin").title = tx(min ? 'heat_expand' : 'heat_collapse');
   try {localStorage.setItem(storageKey+":heat-min", min ? "1" : "");}catch{}
 }
 try { toggleHeat(localStorage.getItem(storageKey+":heat-min") === "1"); } catch {}
@@ -331,12 +334,44 @@ $("heatGrid").addEventListener("mouseover", e => {
   const c = e.target.closest(".hc[data-k]");
   if (!c) return;
   const [y, mo, d] = c.dataset.k.split("-").map(Number);
-  $("heatCap").textContent = `${mo}月${d}日（${WEEKDAY[new Date(y, mo - 1, d).getDay()]}）· `
-    + (+c.dataset.n ? `投了 ${c.dataset.n} 份` : "沒有投遞");
+  $("heatCap").textContent = tx('heat_cell', tx('heat_months')[mo - 1], d,
+    tx('heat_dows')[new Date(y, mo - 1, d).getDay()], +c.dataset.n);
 });
 $("heatGrid").addEventListener("mouseleave", () => { $("heatCap").textContent = heatCap; });
 
 
-populatePreferences();render();switchTab(location.hash.slice(1));
-fileMessage(window.showSaveFilePicker?'尚未連結檔案，可選擇建立 preference.json。':'此瀏覽器未支援直接覆寫檔案。請用下載／匯入 preference.json，其他功能可正常使用。');
-handleDb('get').then(async handle=>{if(handle){preferenceHandle=handle;fileAuthorized=await handle.queryPermission({mode:'readwrite'})==='granted';fileMessage(fileAuthorized?'已連結 '+handle.name+'，下次儲存偏好時會覆寫更新。':'已記住 '+handle.name+'。請重新授權寫入，才能繼續更新本機檔案。');}}).catch(()=>{});
+// ── Language ─────────────────────────────────────────────────────────────────
+// Stored choice first, then the browser: a Chinese browser opens in Chinese and every
+// other one in English. Static text carries a data-i18n* attribute; everything drawn by
+// render() reads the table directly, so one applyLang() refreshes the whole page.
+let storedLang; try { storedLang = localStorage.getItem(langKey) || undefined; } catch {}
+I.setLang(I.detect(storedLang, navigator.language));
+function setFirstText(el, text) {
+  const node = [...el.childNodes].find(n => n.nodeType === 3);
+  if (node) node.nodeValue = text; else el.insertBefore(document.createTextNode(text), el.firstChild);
+}
+function applyLang(next) {
+  if (next) { I.setLang(next); try {localStorage.setItem(langKey, I.getLang());} catch {} }
+  document.documentElement.lang = I.getLang() === 'zh' ? 'zh-Hant' : 'en';
+  document.title = tx('page_title');
+  const description = document.querySelector('meta[name=description]');
+  if (description) description.content = tx('meta_desc');
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = tx(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-html]')) el.innerHTML = tx(el.dataset.i18nHtml);
+  for (const el of document.querySelectorAll('[data-i18n-first]')) setFirstText(el, tx(el.dataset.i18nFirst));
+  for (const el of document.querySelectorAll('[data-ph]')) el.placeholder = tx(el.dataset.ph);
+  for (const el of document.querySelectorAll('[data-al]')) el.setAttribute('aria-label', tx(el.dataset.al));
+  for (const el of document.querySelectorAll('[data-ti]')) el.title = tx(el.dataset.ti);
+  for (const el of document.querySelectorAll('[data-lang]')) el.classList.toggle('on', el.dataset.lang === I.getLang());
+  const chosen = $('jobStatus').value;                       // keep the open dialog's choice
+  $('jobStatus').replaceChildren(...I.STATUS_KEYS.map(key => new Option(C.statusLabel(key), key)));
+  if (chosen) $('jobStatus').value = chosen;
+  toggleHeat($('heat').classList.contains('min'));
+  if (warningState) warning(...warningState);
+  fileMessage(...fileState);
+  populatePreferences(); render(); window.showScanReport?.();
+}
+document.querySelectorAll('[data-lang]').forEach(el => el.onclick = () => applyLang(el.dataset.lang));
+applyLang();switchTab(location.hash.slice(1));
+fileMessage(window.showSaveFilePicker?'file_can_create':'file_unsupported');
+handleDb('get').then(async handle=>{if(handle){preferenceHandle=handle;fileAuthorized=await handle.queryPermission({mode:'readwrite'})==='granted';fileMessage(fileAuthorized?'file_linked':'file_remembered',handle.name);}}).catch(()=>{});
