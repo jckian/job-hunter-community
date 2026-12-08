@@ -1,23 +1,26 @@
-(function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory(require('./core.js'));else root.JobScanner=factory(root.JobCore);})(typeof globalThis!=='undefined'?globalThis:this,function(C){
+(function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory(require('./core.js'),require('./i18n.js'));else root.JobScanner=factory(root.JobCore,root.JobI18N);})(typeof globalThis!=='undefined'?globalThis:this,function(C,I){
   'use strict';
+  // `tx`, not `t`: `t` is a term parameter throughout. Source labels and reasons are
+  // resolved when a scan runs, never at load time, so the language is already settled.
+  const tx=(key,...args)=>I.t(key,...args);
   const INTERVAL=6*60*60*1000;
   // Public starting catalog, not a user's preferred employers. Custom-only is available.
   const DEFAULTS=[
-    {kind:'remoteok',slug:'remote',label:'Remote OK · 遠端職缺',url:'https://remoteok.com/api'},
-    {kind:'jobicy',slug:'remote',label:'Jobicy · 最新 100 筆遠端職缺',url:'https://jobicy.com/api/v2/remote-jobs?count=100'},
-    {kind:'remotive',slug:'remote',label:'Remotive · 遠端職缺',url:'https://remotive.com/api/remote-jobs'},
-    {kind:'arbeitnow',slug:'europe',label:'Arbeitnow · 歐洲近期職缺（前 300 筆）',url:'https://www.arbeitnow.com/api/job-board-api'},
+    {kind:'remoteok',slug:'remote',labelKey:'src_remoteok',url:'https://remoteok.com/api'},
+    {kind:'jobicy',slug:'remote',labelKey:'src_jobicy',url:'https://jobicy.com/api/v2/remote-jobs?count=100'},
+    {kind:'remotive',slug:'remote',labelKey:'src_remotive',url:'https://remotive.com/api/remote-jobs'},
+    {kind:'arbeitnow',slug:'europe',labelKey:'src_arbeitnow',url:'https://www.arbeitnow.com/api/job-board-api'},
     {kind:'greenhouse',slug:'stripe',label:'Stripe'},
     {kind:'greenhouse',slug:'airbnb',label:'Airbnb'},
     {kind:'greenhouse',slug:'figma',label:'Figma'},
     {kind:'ashby',slug:'notion',label:'Notion'},
     ...[['anthropic','Anthropic'],['discord','Discord'],['cloudflare','Cloudflare'],['databricks','Databricks'],['datadog','Datadog'],['mongodb','MongoDB'],['reddit','Reddit'],['pinterest','Pinterest'],['duolingo','Duolingo']].map(([slug,label])=>({kind:'greenhouse',slug,label}))
   ];
-  function source(s){return {...s,key:s.kind+':'+s.slug,url:s.url||(s.kind==='greenhouse'?`https://boards-api.greenhouse.io/v1/boards/${s.slug}/jobs?content=true`:`https://api.ashbyhq.com/posting-api/job-board/${s.slug}?includeCompensation=true`)};}
+  function source(s){return {...s,key:s.kind+':'+s.slug,label:s.label||tx(s.labelKey),url:s.url||(s.kind==='greenhouse'?`https://boards-api.greenhouse.io/v1/boards/${s.slug}/jobs?content=true`:`https://api.ashbyhq.com/posting-api/job-board/${s.slug}?includeCompensation=true`)};}
   function sources(p){
     const list=p.scanCatalog==='custom'?[]:DEFAULTS.map(source),errors=[];
     const lines=(p.scanSources||'').split(/[\n,，]/).map(s=>s.trim()).filter(Boolean);
-    if(lines.length>20)errors.push('自訂來源最多 20 個，超出的來源未掃描。');
+    if(lines.length>20)errors.push(tx('sx_too_many_sources'));
     for(const line of lines.slice(0,20)){
       try{
         const u=new URL(line);if(u.protocol!=='https:'||u.username||u.password||u.port)throw Error();
@@ -27,7 +30,7 @@
         else throw Error();
         if(!/^[a-zA-Z0-9_-]{1,100}$/.test(slug||''))throw Error();
         list.push(source({kind,slug,label:slug}));
-      }catch{errors.push('不支援的職涯頁：'+line+'（請使用 Greenhouse 或 Ashby 的 https 職涯頁）');}
+      }catch{errors.push(tx('sx_bad_source',line));}
     }
     return {list:[...new Map(list.map(s=>[s.key,s])).values()],errors};
   }
@@ -48,26 +51,33 @@
   function assess(j,p){
     const roles=C.tokens(p.roles),keywords=C.tokens(p.keywords),locations=C.tokens(p.locations),hay=[j.title,j.company,j.location,j.description].join(' '),reasons=[];
     const excluded=C.tokens(p.exclude).filter(t=>contains(j.title+' '+j.description,t));
-    if(excluded.length)reasons.push('排除：'+excluded.join('、'));
-    if(roles.length&&!roles.some(t=>contains(j.title,t)))reasons.push('職稱不符');
-    if(!roles.length&&keywords.length&&!keywords.some(t=>contains(hay,t)))reasons.push('關鍵字不符');
-    if(locations.length&&!locations.some(t=>locationMatches(j.location,t))&&!/^(worldwide|anywhere|全球|不限地點)$/i.test(j.location.trim()))reasons.push('地點不符或未註明');
-    if(p.workMode!=='any'&&j.workMode!==p.workMode)reasons.push('工作型態不符或未註明');
-    if(p.salaryMin&&p.currency&&j.salaryCurrency&&fold(p.currency)===fold(j.salaryCurrency)&&Number(j.salaryMaximum)>0&&Number(j.salaryMaximum)<Number(p.salaryMin))reasons.push('已公布的年薪上限低於期望');
+    const titleOk=!roles.length||roles.some(t=>contains(j.title,t));
+    const keywordOk=!keywords.length||keywords.some(t=>contains(hay,t));
+    const locationOk=!locations.length||locations.some(t=>locationMatches(j.location,t))||/^(worldwide|anywhere|全球|不限地點)$/i.test(j.location.trim());
+    const modeOk=p.workMode==='any'||j.workMode===p.workMode;
+    const salaryOk=!(p.salaryMin&&p.currency&&j.salaryCurrency&&fold(p.currency)===fold(j.salaryCurrency)&&Number(j.salaryMaximum)>0&&Number(j.salaryMaximum)<Number(p.salaryMin));
+    if(excluded.length)reasons.push(tx('rsn_excluded',excluded.join(tx('list_sep'))));
+    if(roles.length&&!titleOk)reasons.push(tx('rsn_title'));
+    if(!roles.length&&keywords.length&&!keywordOk)reasons.push(tx('rsn_keyword'));
+    if(!locationOk)reasons.push(tx('rsn_location'));
+    if(!modeOk)reasons.push(tx('rsn_mode'));
+    if(!salaryOk)reasons.push(tx('rsn_salary'));
     const tests=[];
-    if(roles.length)tests.push(roles.some(t=>contains(j.title,t)));
-    if(keywords.length)tests.push(keywords.some(t=>contains(hay,t)));
-    if(locations.length)tests.push(!reasons.includes('地點不符或未註明'));
-    if(p.workMode!=='any')tests.push(j.workMode===p.workMode);
+    if(roles.length)tests.push(titleOk);
+    if(keywords.length)tests.push(keywordOk);
+    if(locations.length)tests.push(locationOk);
+    if(p.workMode!=='any')tests.push(modeOk);
     if(C.tokens(p.companies).length)tests.push(C.tokens(p.companies).some(t=>contains(hay,t)));
     if(p.seniority&&!/^(不限|any)$/i.test(p.seniority))tests.push(C.tokens(p.seniority).some(t=>contains(j.title,t)));
     return {eligible:(roles.length+keywords.length)>0&&!reasons.length,score:excluded.length?0:tests.length?Math.round(tests.filter(Boolean).length/tests.length*100):null,reasons,excluded};
   }
+  // A stored scan report keeps the source key, so its name can be re-read in either language.
+  function labelFor(key){const found=DEFAULTS.map(source).find(s=>s.key===key);return found?found.label:'';}
   function canonical(url){const safe=C.safeUrl(url);if(!safe)return '';const u=new URL(safe);for(const key of [...u.searchParams.keys()])if(/^utm_|^(source|ref|referrer|gh_src|lever-source)$/i.test(key))u.searchParams.delete(key);u.hash='';u.searchParams.sort();return u.href.replace(/\/$/,'');}
   function hash(s){let a=2166136261,b=5381;for(const c of s){a=Math.imul(a^c.charCodeAt(0),16777619);b=Math.imul(b,33)^c.charCodeAt(0);}return (a>>>0).toString(16)+(b>>>0).toString(16);}
   function normalize(data,s,at=C.now()){
     const items=s.kind==='remoteok'?data:s.kind==='arbeitnow'?data?.data:data?.jobs;
-    if(!Array.isArray(items))throw new Error('來源回應格式不正確');
+    if(!Array.isArray(items))throw new Error(tx('sx_feed_shape'));
     const out=[];
     for(let raw of items.slice(0,5000)){
       if(!raw||typeof raw!=='object')continue;
@@ -103,23 +113,23 @@
     return {get:async k=>memory.get(k)||await access(k),set:async(k,v)=>{memory.set(k,v);await access(k,v);}};
   }
   async function scan(p,{fetcher=globalThis.fetch,cache=createCache(),signal,onProgress=()=>{},now=Date.now}={}){
-    if(!C.tokens(p.roles).length&&!C.tokens(p.keywords).length)throw Error('請先填寫目標職稱或技能關鍵字，再儲存 Preference。');
-    const configured=sources(p);if(!configured.list.length)throw Error(configured.errors.join('；')||'請加入至少一個 Greenhouse 或 Ashby 職涯頁。');
+    if(!C.tokens(p.roles).length&&!C.tokens(p.keywords).length)throw Error(tx('sx_need_roles'));
+    const configured=sources(p);if(!configured.list.length)throw Error(configured.errors.join(tx('list_sep'))||tx('sx_need_board'));
     let cursor=0;const rows=[],reports=[];
-    async function worker(){while(cursor<configured.list.length){if(signal?.aborted)throw Error('掃描已取消');const s=configured.list[cursor++];let timer;try{
+    async function worker(){while(cursor<configured.list.length){if(signal?.aborted)throw Error(tx('sx_cancelled'));const s=configured.list[cursor++];let timer;try{
       const prior=await cache.get(s.key);let jobs,cached=false,fetchedAt;
       if(prior&&now()-prior.at<INTERVAL){jobs=prior.jobs;cached=true;fetchedAt=prior.at;}
       else{
-        onProgress('讀取 '+s.label+'…');const controller=new AbortController();const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});
+        onProgress(tx('scan_reading',s.label));const controller=new AbortController();const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});
         timer=setTimeout(abort,20000);
-        try{if(signal?.aborted)throw Error('掃描已取消');const response=await fetcher(s.url,{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer'});if(!response.ok)throw Error('HTTP '+response.status);jobs=normalize(await response.json(),s);fetchedAt=now();await cache.set(s.key,{at:fetchedAt,jobs});}
+        try{if(signal?.aborted)throw Error(tx('sx_cancelled'));const response=await fetcher(s.url,{signal:controller.signal,credentials:'omit',referrerPolicy:'no-referrer'});if(!response.ok)throw Error('HTTP '+response.status);jobs=normalize(await response.json(),s);fetchedAt=now();await cache.set(s.key,{at:fetchedAt,jobs});}
         finally{signal?.removeEventListener('abort',abort);clearTimeout(timer);}
       }
       rows.push(...jobs);reports.push({key:s.key,label:s.label,ok:true,count:jobs.length,matched:jobs.filter(j=>assess(j,p).eligible).length,cached,fetchedAt});
-    }catch(e){reports.push({key:s.key,label:s.label,ok:false,error:e.name==='AbortError'?'連線逾時或已取消':e.message});}finally{clearTimeout(timer);}}
+    }catch(e){reports.push({key:s.key,label:s.label,ok:false,error:e.name==='AbortError'?tx('sx_timeout'):e.message});}finally{clearTimeout(timer);}}
     }
-    await Promise.all([worker(),worker()]);if(signal?.aborted)throw Error('掃描已取消');
+    await Promise.all([worker(),worker()]);if(signal?.aborted)throw Error(tx('sx_cancelled'));
     return {jobs:rows,reports,errors:configured.errors};
   }
-  return {INTERVAL,sources,normalize,assess,canonical,merge,createCache,scan,contains};
+  return {INTERVAL,DEFAULTS,sources,labelFor,normalize,assess,canonical,merge,createCache,scan,contains};
 });

@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const C=require('../core.js'),S=require('../scanner.js');
+const C=require('../core.js'),S=require('../scanner.js'),I=require('../i18n.js');
 const p=(patch={})=>({...C.emptyPreferences(),roles:'Software Engineer',...patch});
 const source=S.sources(p({scanCatalog:'custom',scanSources:'https://jobs.ashbyhq.com/example'})).list[0];
 const raw=(patch={})=>({id:'1',title:'Software Engineer',location:'San Francisco, California',workplaceType:'Hybrid',jobUrl:'https://jobs.ashbyhq.com/example/1',descriptionPlain:'Build with JavaScript and Python',...patch});
@@ -81,7 +81,8 @@ test('expired cache refreshes and failures are explicit',async()=>{
   const failed=await S.scan(prefs,{fetcher:async()=>({ok:false,status:429})});assert.equal(failed.jobs.length,0);assert.match(failed.reports[0].error,/429/);
 });
 test('empty preference, no sources and cancellation cannot silently scan',async()=>{
-  await assert.rejects(()=>S.scan(C.emptyPreferences()),/目標職稱/);
-  await assert.rejects(()=>S.scan(p({scanCatalog:'custom'})),/職涯頁/);
-  const controller=new AbortController();controller.abort();await assert.rejects(()=>S.scan(p(),{signal:controller.signal}),/取消/);
+  const says=key=>error=>error.message===I.t(key);
+  await assert.rejects(()=>S.scan(C.emptyPreferences()),says('sx_need_roles'));
+  await assert.rejects(()=>S.scan(p({scanCatalog:'custom'})),says('sx_need_board'));
+  const controller=new AbortController();controller.abort();await assert.rejects(()=>S.scan(p(),{signal:controller.signal}),says('sx_cancelled'));
 });

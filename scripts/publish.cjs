@@ -13,7 +13,7 @@ function api(endpoint,method='GET',data){
   return response.trim()?JSON.parse(response):null;
 }
 function optional(endpoint){try{return api(endpoint);}catch(e){if(String(e.stderr).includes('HTTP 404'))return null;throw e;}}
-const files=['index.html','base.css','community.css','core.js','app.js','scanner.js','scan-ui.js','icon.svg','preference.example.json','.nojekyll'];
+const files=['index.html','base.css','community.css','i18n.js','core.js','app.js','scanner.js','scan-ui.js','icon.svg','preference.example.json','.nojekyll'];
 const tree=api('git/trees','POST',{tree:files.map(file=>({path:file,mode:'100644',type:'blob',content:fs.readFileSync(path.join(root,file),'utf8')}))});
 const previous=optional('git/ref/heads/gh-pages');
 const commit=api('git/commits','POST',{message:'Publish community site',tree:tree.sha,parents:previous?[previous.object.sha]:[]});
