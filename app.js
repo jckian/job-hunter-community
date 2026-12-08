@@ -48,27 +48,18 @@ function formPreferences(form) {
   return C.validatePreferences({...flat,weights:Object.fromEntries(C.WEIGHT_KEYS.map(key=>[key,flat['w_'+key]]))});
 }
 function populatePreferences() {
-  for (const key of C.PREF_FIELDS) $('preferenceForm').elements.namedItem(key).value=state.preferences[key];
+  // currency is stored but no longer on the page, so a missing field is normal.
+  for (const key of C.PREF_FIELDS) { const field=$('preferenceForm').elements.namedItem(key); if (field) field.value=state.preferences[key]; }
   const weights=C.validateWeights(state.preferences.weights);
   for (const key of C.WEIGHT_KEYS) $('preferenceForm').elements.namedItem('w_'+key).value=weights[key];
   $('preferenceSaved').textContent=state.preferencesUpdatedAt?tx('pf_saved_at',displayTime(state.preferencesUpdatedAt)):tx('pf_saved_never');
 }
 let ranked=true,logFilter='all';
 // The label is a key, looked up when the row is drawn, so a language switch reaches it.
-const logFilters={all:['log_all',()=>true],waiting:['log_waiting',j=>['applied','screening'].includes(j.status)],interview:['log_interview',j=>['interview','interview2'].includes(j.status)],offer:['log_offer',j=>j.status==='offer'],rejected:['log_rejected',j=>j.status==='rejected'],withdrawn:['log_withdrawn',j=>j.status==='withdrawn']};
+const logFilters={all:['log_all',()=>true],waiting:['log_waiting',j=>['applied','screening'].includes(j.status)],interview:['log_interview',j=>['interview','interview2'].includes(j.status)],offer:['log_offer',j=>j.status==='offer']};
 function render() {
-  const p=state.preferences,applied=state.jobs.filter(j=>j.appliedDate),saved=state.jobs.filter(j=>j.status==='saved');
+  const applied=state.jobs.filter(j=>j.appliedDate),saved=state.jobs.filter(j=>j.status==='saved');
   $('chipSave').textContent=saved.length||'';$('chipApps').textContent=applied.length?'('+applied.length+')':'';
-  const role=C.tokens(p.roles)[0]||C.tokens(p.keywords)[0]||'',place=C.tokens(p.locations)[0]||'';
-  const keyword=[role,p.workMode==='remote'?'remote':''].filter(Boolean).join(' '),q=[keyword,place].filter(Boolean).join(' ');
-  const searches=[
-    ['Glassdoor','https://www.glassdoor.com/Job/jobs.htm?'+new URLSearchParams({'sc.keyword':q})],
-    ['Indeed','https://www.indeed.com/jobs?'+new URLSearchParams({q:keyword,l:place})],
-    ['LinkedIn','https://www.linkedin.com/jobs/search/?'+new URLSearchParams({keywords:role,location:place,...(p.workMode==='remote'?{f_WT:'2'}:{})})],
-    ['Google','https://www.google.com/search?'+new URLSearchParams({q:q?q+' jobs':'jobs'})]
-  ];
-  $('searchLinks').innerHTML=`<span class="small">${esc(tx('find_search_other'))}</span>`+searches.map(([name,url])=>`<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name} ↗</a>`).join('')+`<span class="external-search-help small">${esc(tx('find_search_help'))}</span>`+(q?'':`<button class="link" id="setPreferenceLink">${esc(tx('find_set_pref'))}</button>`);
-  if($('setPreferenceLink'))$('setPreferenceLink').onclick=()=>switchTab('preferences');
   $('saveHint').textContent=tx('save_hint',saved.length);
   $('saveRows').innerHTML=saved.map(jobRow).join('')||`<div class="empty"><b>${esc(tx('save_empty_t'))}</b><br>${esc(tx('save_empty_p'))}</div>`;
   $('backupStatus').textContent=state.lastBackupAt?tx('bk_status',displayTime(state.lastBackupAt)):tx('bk_status_never');
@@ -144,8 +135,20 @@ function editJob(id='',initialStatus='discovered') {
 $('addJob').onclick=()=>editJob();
 $('addSaved').onclick=()=>editJob('','saved');
 $('addApplied').onclick=()=>{editJob('','applied');$('jobForm').elements.appliedDate.value=C.today();};
-$('saveUrlButton').onclick=()=>{const url=$('saveUrl').value.trim();if(!C.safeUrl(url)){notify(tx('msg_bad_url'));return;}editJob('','saved');$('jobForm').elements.url.value=url;};
+// The posting itself cannot be read from a browser, so the company and title are guessed
+// from the URL and left editable; a blank guess is better than a wrong one.
+function openFromUrl(url,status){
+  if(!C.safeUrl(url)){notify(tx('msg_bad_url'));return false;}
+  const guess=C.fromUrl(url);editJob('',status);
+  const form=$('jobForm').elements;form.url.value=url;
+  if(guess.company)form.company.value=guess.company;
+  if(guess.title)form.title.value=guess.title;
+  return true;
+}
+$('saveUrlButton').onclick=()=>openFromUrl($('saveUrl').value.trim(),'saved');
 $('saveUrl').onkeydown=e=>{if(e.key==='Enter')$('saveUrlButton').click();};
+$('logUrlButton').onclick=()=>{if(openFromUrl($('logUrl').value.trim(),'applied'))$('jobForm').elements.appliedDate.value=C.today();};
+$('logUrl').onkeydown=e=>{if(e.key==='Enter')$('logUrlButton').click();};
 $('closeJob').onclick=()=>$('jobDialog').close();
 $('jobStatus').onchange=()=>{const el=$('jobForm').elements.appliedDate;if(!el.value && !['discovered','saved','withdrawn'].includes($('jobStatus').value))el.value=C.today();};
 $('jobForm').onsubmit=e=>{
